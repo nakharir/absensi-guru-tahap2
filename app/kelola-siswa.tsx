@@ -10,10 +10,19 @@ import {
 import { useState, useEffect } from "react";
 import { useRouter, useLocalSearchParams } from "expo-router";
 import { useSQLiteContext } from "expo-sqlite";
-import { SafeAreaView } from "react-native-safe-area-context";
-import { ArrowLeft, UserPlus, Trash2, Edit3, Users } from "lucide-react-native";
+import { useSafeAreaInsets } from "react-native-safe-area-context";
+import {
+  ArrowLeft,
+  UserPlus,
+  Trash2,
+  Edit3,
+  Users,
+  Upload,
+} from "lucide-react-native";
+import * as DocumentPicker from "expo-document-picker";
+import * as FileSystem from "expo-file-system";
+import * as XLSX from "xlsx";
 
-// Definisi tipe data Siswa
 type Siswa = {
   id: number;
   class_id: number;
@@ -23,8 +32,8 @@ type Siswa = {
 export default function KelolaSiswa() {
   const router = useRouter();
   const db = useSQLiteContext();
+  const insets = useSafeAreaInsets(); // Untuk menghitung area aman layar atas & bawah
 
-  // Mengambil parameter classId dan className dari halaman sebelumnya
   const { classId, className } = useLocalSearchParams();
   const classIdNumber = Number(classId);
 
@@ -33,7 +42,6 @@ export default function KelolaSiswa() {
   const [namaSiswa, setNamaSiswa] = useState("");
   const [editSiswaId, setEditSiswaId] = useState<number | null>(null);
 
-  // Fungsi mengambil data siswa berdasarkan class_id
   const fetchStudents = async () => {
     try {
       const result = await db.getAllAsync<Siswa>(
@@ -52,7 +60,6 @@ export default function KelolaSiswa() {
     }
   }, [classIdNumber]);
 
-  // Fungsi untuk menyimpan siswa (Baru / Edit)
   const handleSimpan = async () => {
     if (!namaSiswa.trim()) {
       Alert.alert("Perhatian", "Nama siswa tidak boleh kosong!");
@@ -61,13 +68,11 @@ export default function KelolaSiswa() {
 
     try {
       if (editSiswaId) {
-        // Mode Edit
         await db.runAsync("UPDATE students SET name = ? WHERE id = ?", [
           namaSiswa,
           editSiswaId,
         ]);
       } else {
-        // Mode Tambah Baru
         await db.runAsync(
           "INSERT INTO students (class_id, name) VALUES (?, ?)",
           [classIdNumber, namaSiswa],
@@ -75,13 +80,12 @@ export default function KelolaSiswa() {
       }
 
       tutupModal();
-      fetchStudents(); // Refresh daftar siswa
+      fetchStudents();
     } catch (error) {
       Alert.alert("Error", "Gagal menyimpan data siswa");
     }
   };
 
-  // Fungsi untuk menghapus siswa
   const handleHapus = (id: number, name: string) => {
     Alert.alert("Hapus Siswa", `Apakah Anda yakin ingin menghapus ${name}?`, [
       { text: "Batal", style: "cancel" },
@@ -91,7 +95,10 @@ export default function KelolaSiswa() {
         onPress: async () => {
           try {
             await db.runAsync("DELETE FROM students WHERE id = ?", [id]);
-            fetchStudents(); // Refresh daftar siswa
+            await db.runAsync("DELETE FROM attendance WHERE student_id = ?", [
+              id,
+            ]);
+            fetchStudents();
           } catch (error) {
             Alert.alert("Error", "Gagal menghapus siswa");
           }
@@ -100,14 +107,64 @@ export default function KelolaSiswa() {
     ]);
   };
 
-  // Fungsi untuk membuka modal dalam mode Edit
+  // FUNGSI IMPORT EXCEL
+  const handleImportExcel = async () => {
+    try {
+      const result = await DocumentPicker.getDocumentAsync({
+        type: "application/vnd.openxmlformats-officedocument.spreadsheetml.sheet",
+      });
+
+      if (result.canceled) return;
+
+      const file = result.assets[0];
+      Alert.alert("Memproses", "Sedang membaca dokumen Excel...");
+
+      const base64 = await FileSystem.readAsStringAsync(file.uri, {
+        encoding: "base64",
+      });
+
+      const wb = XLSX.read(base64, { type: "base64" });
+      const wsName = wb.SheetNames[0];
+      const ws = wb.Sheets[wsName];
+      const data = XLSX.utils.sheet_to_json(ws, { header: 1 });
+
+      let importedCount = 0;
+      for (const row of data) {
+        const nameInRow = (row as any[])[0]; // Ambil Kolom A
+        if (
+          nameInRow &&
+          typeof nameInRow === "string" &&
+          nameInRow.trim().toLowerCase() !== "nama" &&
+          nameInRow.trim().toLowerCase() !== "nama siswa"
+        ) {
+          await db.runAsync(
+            "INSERT INTO students (class_id, name) VALUES (?, ?)",
+            [classIdNumber, nameInRow.trim()],
+          );
+          importedCount++;
+        }
+      }
+
+      Alert.alert(
+        "Berhasil",
+        `${importedCount} siswa berhasil diimpor dari Excel!`,
+      );
+      fetchStudents();
+    } catch (error) {
+      Alert.alert(
+        "Gagal",
+        "Terjadi kesalahan saat membaca file. Pastikan ekstensi file adalah .xlsx",
+      );
+      console.error(error);
+    }
+  };
+
   const bukaModalEdit = (siswa: Siswa) => {
     setNamaSiswa(siswa.name);
     setEditSiswaId(siswa.id);
     setModalVisible(true);
   };
 
-  // Fungsi untuk mereset dan menutup modal
   const tutupModal = () => {
     setNamaSiswa("");
     setEditSiswaId(null);
@@ -115,7 +172,7 @@ export default function KelolaSiswa() {
   };
 
   return (
-    <SafeAreaView className="flex-1 bg-background">
+    <View className="flex-1 bg-background" style={{ paddingTop: insets.top }}>
       {/* Header */}
       <View className="flex-row items-center p-4 border-b border-border bg-card">
         <TouchableOpacity
@@ -136,7 +193,11 @@ export default function KelolaSiswa() {
       <FlatList
         data={students}
         keyExtractor={(item) => item.id.toString()}
-        contentContainerStyle={{ padding: 16, paddingBottom: 100 }}
+        // Diberikan padding bottom dinamis agar daftar siswa terbawah tidak tertutup tombol melayang
+        contentContainerStyle={{
+          padding: 16,
+          paddingBottom: insets.bottom + 110,
+        }}
         ListEmptyComponent={() => (
           <View className="items-center justify-center mt-20">
             <Users size={64} color="#9CA3AF" />
@@ -162,7 +223,7 @@ export default function KelolaSiswa() {
             <View className="flex-row items-center">
               <TouchableOpacity
                 onPress={() => bukaModalEdit(item)}
-                className="p-3 bg-yellow-50 rounded-xl mr-2"
+                className="p-3 bg-yellow-50 rounded-xl mr-2 border border-yellow-100"
               >
                 <Edit3 size={24} color="#F59E0B" />
               </TouchableOpacity>
@@ -177,19 +238,31 @@ export default function KelolaSiswa() {
         )}
       />
 
-      {/* Tombol Tambah Siswa */}
-      <View className="absolute bottom-6 left-4 right-4">
+      {/* Tombol Aksi di Bawah (Posisinya otomatis menyesuaikan navigasi HP) */}
+      <View
+        className="absolute left-4 right-4 flex-row gap-2"
+        style={{ bottom: Math.max(insets.bottom + 12, 20) }}
+      >
         <TouchableOpacity
-          className="bg-primary h-[64px] rounded-2xl flex-row items-center justify-center shadow-lg"
+          className="bg-green-600 flex-1 h-[64px] rounded-2xl flex-row items-center justify-center shadow-lg"
+          onPress={handleImportExcel}
+          activeOpacity={0.8}
+        >
+          <Upload size={26} color="#FFFFFF" className="mr-2" />
+          <Text className="text-white text-lg font-bold">Import Excel</Text>
+        </TouchableOpacity>
+
+        <TouchableOpacity
+          className="bg-primary flex-1 h-[64px] rounded-2xl flex-row items-center justify-center shadow-lg"
           onPress={() => setModalVisible(true)}
           activeOpacity={0.8}
         >
-          <UserPlus size={32} color="#FFFFFF" className="mr-2" />
-          <Text className="text-white text-xl font-bold">Tambah Siswa</Text>
+          <UserPlus size={26} color="#FFFFFF" className="mr-2" />
+          <Text className="text-white text-lg font-bold">Tambah Manual</Text>
         </TouchableOpacity>
       </View>
 
-      {/* Modal / Pop-up Tambah & Edit Siswa */}
+      {/* Modal Tambah/Edit Siswa */}
       <Modal visible={modalVisible} transparent={true} animationType="fade">
         <View className="flex-1 bg-black/50 justify-center p-4">
           <View className="bg-card p-6 rounded-3xl shadow-xl">
@@ -210,10 +283,10 @@ export default function KelolaSiswa() {
 
             <View className="flex-row gap-3">
               <TouchableOpacity
-                className="flex-1 bg-background border border-border h-[56px] rounded-xl items-center justify-center"
+                className="flex-1 bg-gray-200 h-[56px] rounded-xl items-center justify-center"
                 onPress={tutupModal}
               >
-                <Text className="text-text text-lg font-bold">Batal</Text>
+                <Text className="text-gray-700 text-lg font-bold">Batal</Text>
               </TouchableOpacity>
               <TouchableOpacity
                 className="flex-1 bg-primary h-[56px] rounded-xl items-center justify-center"
@@ -225,6 +298,6 @@ export default function KelolaSiswa() {
           </View>
         </View>
       </Modal>
-    </SafeAreaView>
+    </View>
   );
 }

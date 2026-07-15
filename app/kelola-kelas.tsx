@@ -6,13 +6,19 @@ import {
   Modal,
   TextInput,
   Alert,
-  ScrollView,
 } from "react-native";
 import { useState, useEffect } from "react";
 import { useRouter } from "expo-router";
 import { useSQLiteContext } from "expo-sqlite";
 import { useSafeAreaInsets } from "react-native-safe-area-context";
-import { ArrowLeft, Plus, Trash2, Users, BookOpen } from "lucide-react-native";
+import {
+  ArrowLeft,
+  Plus,
+  Trash2,
+  Users,
+  BookOpen,
+  Edit3,
+} from "lucide-react-native";
 
 type Kelas = { id: number; name: string; subject: string };
 
@@ -24,8 +30,7 @@ export default function KelolaKelas() {
   const [classes, setClasses] = useState<Kelas[]>([]);
   const [modalVisible, setModalVisible] = useState(false);
   const [namaKelas, setNamaKelas] = useState("");
-  const [mapel, setMapel] = useState("");
-  const [copyClassId, setCopyClassId] = useState<number | null>(null);
+  const [editClassId, setEditClassId] = useState<number | null>(null);
 
   const loadClasses = async () => {
     try {
@@ -42,49 +47,42 @@ export default function KelolaKelas() {
     loadClasses();
   }, []);
 
-  const tambahKelas = async () => {
-    if (!namaKelas || !mapel) {
-      Alert.alert(
-        "Data Tidak Lengkap",
-        "Nama kelas dan mata pelajaran wajib diisi!",
-      );
+  const handleSimpanKelas = async () => {
+    if (!namaKelas.trim()) {
+      Alert.alert("Data Tidak Lengkap", "Nama kelas wajib diisi!");
       return;
     }
 
     try {
-      const result = await db.runAsync(
-        "INSERT INTO classes (name, subject) VALUES (?, ?)",
-        [namaKelas, mapel],
-      );
-      const newClassId = result.lastInsertRowId;
-
-      if (copyClassId !== null) {
-        const studentsToCopy = await db.getAllAsync<{ name: string }>(
-          "SELECT name FROM students WHERE class_id = ?",
-          [copyClassId],
+      if (editClassId !== null) {
+        // Mode Edit Kelas
+        await db.runAsync("UPDATE classes SET name = ? WHERE id = ?", [
+          namaKelas,
+          editClassId,
+        ]);
+        Alert.alert("Berhasil", "Nama kelas berhasil diperbarui!");
+      } else {
+        // Mode Tambah Baru
+        await db.runAsync(
+          "INSERT INTO classes (name, subject) VALUES (?, ?)",
+          [namaKelas, "-"], // subject diisi '-' secara default karena kolom mapel dihapus
         );
-
-        for (const st of studentsToCopy) {
-          await db.runAsync(
-            "INSERT INTO students (class_id, name) VALUES (?, ?)",
-            [newClassId, st.name],
-          );
-        }
+        Alert.alert("Berhasil", "Kelas baru berhasil ditambahkan!");
       }
 
       setNamaKelas("");
-      setMapel("");
-      setCopyClassId(null);
+      setEditClassId(null);
       setModalVisible(false);
       loadClasses();
-
-      Alert.alert(
-        "Berhasil",
-        "Kelas dan Mata Pelajaran baru berhasil ditambahkan!",
-      );
     } catch (error) {
       Alert.alert("Gagal", "Terjadi kesalahan saat menyimpan data.");
     }
+  };
+
+  const bukaModalEdit = (kelas: Kelas) => {
+    setNamaKelas(kelas.name);
+    setEditClassId(kelas.id);
+    setModalVisible(true);
   };
 
   const hapusKelas = (id: number) => {
@@ -99,6 +97,12 @@ export default function KelolaKelas() {
           onPress: async () => {
             try {
               await db.runAsync("DELETE FROM classes WHERE id = ?", [id]);
+              await db.runAsync("DELETE FROM students WHERE class_id = ?", [
+                id,
+              ]);
+              await db.runAsync("DELETE FROM attendance WHERE class_id = ?", [
+                id,
+              ]);
               loadClasses();
             } catch (error) {
               Alert.alert("Gagal", "Tidak dapat menghapus kelas.");
@@ -110,7 +114,10 @@ export default function KelolaKelas() {
   };
 
   return (
-    <View className="flex-1 bg-gray-50" style={{ paddingTop: insets.top }}>
+    <View
+      className="flex-1 bg-gray-50"
+      style={{ paddingTop: insets.top, paddingBottom: insets.bottom }}
+    >
       <View className="flex-row items-center p-4 bg-white border-b border-gray-200 shadow-sm">
         <TouchableOpacity
           onPress={() => router.back()}
@@ -126,14 +133,13 @@ export default function KelolaKelas() {
           className="bg-blue-600 p-4 rounded-xl flex-row items-center justify-center shadow-sm"
           onPress={() => {
             setNamaKelas("");
-            setMapel("");
-            setCopyClassId(null);
+            setEditClassId(null);
             setModalVisible(true);
           }}
         >
           <Plus color="white" size={24} />
           <Text className="text-white font-bold text-lg ml-2">
-            Tambah Kelas & Mapel Baru
+            Tambah Kelas Baru
           </Text>
         </TouchableOpacity>
       </View>
@@ -145,11 +151,8 @@ export default function KelolaKelas() {
         renderItem={({ item }) => (
           <View className="bg-white p-5 rounded-2xl mb-4 border border-gray-200 shadow-sm flex-row justify-between items-center">
             <View className="flex-1">
-              <Text className="text-xl font-bold text-gray-900">
+              <Text className="text-2xl font-bold text-gray-900 mb-3">
                 {item.name}
-              </Text>
-              <Text className="text-blue-600 font-semibold mb-3">
-                {item.subject}
               </Text>
 
               <TouchableOpacity
@@ -168,12 +171,20 @@ export default function KelolaKelas() {
               </TouchableOpacity>
             </View>
 
-            <TouchableOpacity
-              className="bg-red-100 p-3 rounded-xl ml-4"
-              onPress={() => hapusKelas(item.id)}
-            >
-              <Trash2 size={24} color="#DC2626" />
-            </TouchableOpacity>
+            <View className="flex-row items-center">
+              <TouchableOpacity
+                className="bg-yellow-50 p-3 rounded-xl ml-2 border border-yellow-200"
+                onPress={() => bukaModalEdit(item)}
+              >
+                <Edit3 size={22} color="#D97706" />
+              </TouchableOpacity>
+              <TouchableOpacity
+                className="bg-red-100 p-3 rounded-xl ml-2"
+                onPress={() => hapusKelas(item.id)}
+              >
+                <Trash2 size={22} color="#DC2626" />
+              </TouchableOpacity>
+            </View>
           </View>
         )}
       />
@@ -181,82 +192,23 @@ export default function KelolaKelas() {
       <Modal visible={modalVisible} transparent animationType="fade">
         <View className="flex-1 bg-black/50 justify-center p-4">
           <View className="bg-white p-6 rounded-3xl shadow-lg">
-            <View className="flex-row items-center mb-4">
+            <View className="flex-row items-center mb-6">
               <BookOpen size={28} color="#2563EB" />
-              <Text className="text-2xl font-bold ml-2">Tambah Mapel Baru</Text>
+              <Text className="text-2xl font-bold ml-2">
+                {editClassId ? "Edit Nama Kelas" : "Tambah Kelas Baru"}
+              </Text>
             </View>
 
-            <Text className="text-gray-600 mb-1 font-medium">
+            <Text className="text-gray-600 mb-2 font-medium">
               Nama Kelas (Contoh: X RPL 1)
             </Text>
             <TextInput
-              className="bg-gray-50 border border-gray-300 p-4 rounded-xl mb-4 text-lg"
+              className="bg-gray-50 border border-gray-300 p-4 rounded-xl mb-6 text-lg"
               placeholder="Masukkan nama kelas"
               value={namaKelas}
               onChangeText={setNamaKelas}
+              autoFocus={true}
             />
-
-            <Text className="text-gray-600 mb-1 font-medium">
-              Mata Pelajaran (Contoh: Matematika)
-            </Text>
-            <TextInput
-              className="bg-gray-50 border border-gray-300 p-4 rounded-xl mb-4 text-lg"
-              placeholder="Masukkan mapel"
-              value={mapel}
-              onChangeText={setMapel}
-            />
-
-            <Text className="text-gray-600 mb-2 font-bold">
-              Salin Siswa Dari: (Opsional)
-            </Text>
-            <Text className="text-gray-400 text-sm mb-2">
-              Pilih kelas di bawah ini agar tidak perlu mengetik nama siswa
-              lagi.
-            </Text>
-
-            <View className="h-14 mb-6">
-              <ScrollView
-                horizontal
-                showsHorizontalScrollIndicator={false}
-                className="flex-row"
-              >
-                <TouchableOpacity
-                  onPress={() => setCopyClassId(null)}
-                  className={`px-4 justify-center rounded-xl border mr-2 ${copyClassId === null ? "bg-blue-600 border-blue-600" : "bg-gray-100 border-gray-300"}`}
-                >
-                  <Text
-                    className={
-                      copyClassId === null
-                        ? "text-white font-bold"
-                        : "text-gray-600 font-medium"
-                    }
-                  >
-                    Kosong (Baru)
-                  </Text>
-                </TouchableOpacity>
-
-                {classes.map((kls) => (
-                  <TouchableOpacity
-                    key={kls.id}
-                    onPress={() => {
-                      setCopyClassId(kls.id);
-                      setNamaKelas(kls.name);
-                    }}
-                    className={`px-4 justify-center rounded-xl border mr-2 ${copyClassId === kls.id ? "bg-blue-600 border-blue-600" : "bg-gray-100 border-gray-300"}`}
-                  >
-                    <Text
-                      className={
-                        copyClassId === kls.id
-                          ? "text-white font-bold"
-                          : "text-gray-600 font-medium"
-                      }
-                    >
-                      {kls.name} ({kls.subject})
-                    </Text>
-                  </TouchableOpacity>
-                ))}
-              </ScrollView>
-            </View>
 
             <View className="flex-row justify-end space-x-3 gap-3">
               <TouchableOpacity
@@ -267,7 +219,7 @@ export default function KelolaKelas() {
               </TouchableOpacity>
               <TouchableOpacity
                 className="bg-blue-600 py-3 px-6 rounded-xl flex-1 items-center"
-                onPress={tambahKelas}
+                onPress={handleSimpanKelas}
               >
                 <Text className="text-white font-bold">Simpan Kelas</Text>
               </TouchableOpacity>

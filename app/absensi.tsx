@@ -1,14 +1,16 @@
 import { View, Text, TouchableOpacity, FlatList, Alert } from "react-native";
-import { useState, useCallback } from "react";
-import { useFocusEffect, useRouter } from "expo-router"; // Tambah useRouter
+import { useState, useCallback, useEffect } from "react";
+import { useFocusEffect, useRouter } from "expo-router";
 import { useSQLiteContext } from "expo-sqlite";
-import { useSafeAreaInsets } from "react-native-safe-area-context"; // Ganti SafeAreaView
+import { useSafeAreaInsets } from "react-native-safe-area-context";
+import DateTimePicker from "@react-native-community/datetimepicker";
 import {
   ArrowLeft,
   CheckCircle,
   Save,
   BookOpen,
   Users,
+  Calendar as CalendarIcon,
 } from "lucide-react-native";
 
 type Kelas = { id: number; name: string; subject: string };
@@ -17,8 +19,8 @@ type StatusAbsen = "Hadir" | "Izin" | "Sakit" | "Alpha";
 
 export default function Absensi() {
   const db = useSQLiteContext();
-  const router = useRouter(); // Inisialisasi router
-  const insets = useSafeAreaInsets(); // Untuk menghitung area poni & navigasi HP
+  const router = useRouter();
+  const insets = useSafeAreaInsets();
 
   const [classes, setClasses] = useState<Kelas[]>([]);
   const [selectedClass, setSelectedClass] = useState<Kelas | null>(null);
@@ -28,14 +30,20 @@ export default function Absensi() {
     Record<number, StatusAbsen>
   >({});
 
-  const todayDate = new Date().toISOString().split("T")[0];
-  const displayDate = new Date().toLocaleDateString("id-ID", {
+  // State untuk melacak tanggal yang dipilih
+  const [date, setDate] = useState(new Date());
+  const [showDatePicker, setShowDatePicker] = useState(false);
+
+  // Format tanggal ISO untuk database (YYYY-MM-DD) dan format lokal Indonesia untuk tampilan
+  const todayDate = date.toISOString().split("T")[0];
+  const displayDate = date.toLocaleDateString("id-ID", {
     weekday: "long",
     day: "numeric",
     month: "long",
     year: "numeric",
   });
 
+  // Memuat daftar kelas setiap kali tab Absensi dibuka
   useFocusEffect(
     useCallback(() => {
       const loadClasses = async () => {
@@ -49,10 +57,17 @@ export default function Absensi() {
         }
       };
       loadClasses();
-    }, []),
+    }, [db]),
   );
 
-  const handlePilihKelas = async (kelas: Kelas) => {
+  // Memuat ulang data absensi dan siswa ketika tanggal yang dipilih berubah
+  useEffect(() => {
+    if (selectedClass) {
+      loadDataSiswaDanAbsen(selectedClass);
+    }
+  }, [todayDate, selectedClass]);
+
+  const loadDataSiswaDanAbsen = async (kelas: Kelas) => {
     try {
       const resultSiswa = await db.getAllAsync<Siswa>(
         "SELECT * FROM students WHERE class_id = ? ORDER BY name ASC",
@@ -64,9 +79,11 @@ export default function Absensi() {
           "Info",
           "Belum ada siswa di kelas ini. Silakan tambah siswa di menu Kelola Kelas.",
         );
+        setSelectedClass(null);
         return;
       }
 
+      // Ambil data absensi berdasarkan tanggal yang sedang dipilih (todayDate)
       const resultAbsen = await db.getAllAsync<{
         student_id: number;
         status: string;
@@ -82,10 +99,13 @@ export default function Absensi() {
 
       setStudents(resultSiswa);
       setAttendanceData(existingData);
-      setSelectedClass(kelas);
     } catch (error) {
       Alert.alert("Error", "Gagal memuat data siswa");
     }
+  };
+
+  const handlePilihKelas = (kelas: Kelas) => {
+    setSelectedClass(kelas);
   };
 
   const handleSemuaHadir = () => {
@@ -111,11 +131,13 @@ export default function Absensi() {
     }
 
     try {
+      // 1. Hapus data absen kelas ini di tanggal yang sedang aktif
       await db.runAsync(
         "DELETE FROM attendance WHERE class_id = ? AND date = ?",
         [selectedClass!.id, todayDate],
       );
 
+      // 2. Insert data absensi baru
       const statement = await db.prepareAsync(
         "INSERT INTO attendance (student_id, class_id, date, status) VALUES (?, ?, ?, ?)",
       );
@@ -129,25 +151,32 @@ export default function Absensi() {
       }
       await statement.finalizeAsync();
 
-      Alert.alert("Berhasil", "Data absensi hari ini berhasil disimpan!", [
-        { text: "OK", onPress: () => setSelectedClass(null) },
-      ]);
+      Alert.alert(
+        "Berhasil",
+        `Data absensi tanggal ${displayDate} berhasil disimpan!`,
+        [{ text: "OK", onPress: () => setSelectedClass(null) }],
+      );
     } catch (error) {
       Alert.alert("Error", "Gagal menyimpan absensi");
       console.error(error);
     }
   };
 
+  const handleDateChange = (event: any, selectedDate?: Date) => {
+    setShowDatePicker(false);
+    if (selectedDate) {
+      setDate(selectedDate);
+    }
+  };
+
   // --- TAMPILAN 1: DAFTAR KELAS ---
   if (!selectedClass) {
     return (
-      // Gunakan View biasa dengan insets agar atas dan bawahnya responsif terhadap layar HP
       <View
         className="flex-1 bg-background"
         style={{ paddingTop: insets.top, paddingBottom: insets.bottom }}
       >
         <View className="flex-row items-center p-5 border-b border-border bg-card">
-          {/* Tombol Kembali ke Dashboard */}
           <TouchableOpacity
             onPress={() => router.back()}
             className="p-2 mr-4 bg-gray-100 rounded-full"
@@ -199,8 +228,8 @@ export default function Absensi() {
   // --- TAMPILAN 2: DAFTAR ABSENSI ---
   return (
     <View className="flex-1 bg-background" style={{ paddingTop: insets.top }}>
+      {/* Header Form Absensi dengan Pemilih Tanggal */}
       <View className="flex-row items-center p-4 border-b border-border bg-card">
-        {/* Tombol Kembali ke Pemilihan Kelas */}
         <TouchableOpacity
           onPress={() => setSelectedClass(null)}
           className="p-2 mr-3 bg-gray-100 rounded-full"
@@ -213,8 +242,28 @@ export default function Absensi() {
           </Text>
           <Text className="text-sm text-primary font-bold">{displayDate}</Text>
         </View>
+        {/* Tombol Kalender */}
+        <TouchableOpacity
+          onPress={() => setShowDatePicker(true)}
+          className="p-3 bg-blue-50 rounded-xl border border-blue-100"
+          activeOpacity={0.7}
+        >
+          <CalendarIcon size={24} color="#2563EB" />
+        </TouchableOpacity>
       </View>
 
+      {/* DatePicker Modal Bawaan Sistem */}
+      {showDatePicker && (
+        <DateTimePicker
+          value={date}
+          mode="date"
+          display="default"
+          onChange={handleDateChange}
+          maximumDate={new Date()} // Membatasi agar tidak bisa memilih tanggal masa depan
+        />
+      )}
+
+      {/* Tombol Set Semua Hadir */}
       <View className="p-4 bg-background">
         <TouchableOpacity
           className="bg-success h-[56px] rounded-xl flex-row items-center justify-center shadow-sm"
@@ -226,10 +275,10 @@ export default function Absensi() {
         </TouchableOpacity>
       </View>
 
+      {/* Daftar Siswa dan Tombol Status */}
       <FlatList
         data={students}
         keyExtractor={(item) => item.id.toString()}
-        // Tambahkan paddingBottom ekstra agar list tidak tertutup tombol simpan yang melayang
         contentContainerStyle={{
           paddingHorizontal: 16,
           paddingBottom: insets.bottom + 120,
