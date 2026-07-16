@@ -5,17 +5,22 @@ import {
   FlatList,
   Modal,
   ScrollView,
+  Alert,
 } from "react-native";
 import { useState, useCallback } from "react";
-import { useFocusEffect, useRouter } from "expo-router"; // Tambahkan useRouter
+import { useFocusEffect, useRouter } from "expo-router";
 import { useSQLiteContext } from "expo-sqlite";
-import { useSafeAreaInsets } from "react-native-safe-area-context"; // Gunakan insets
+import { useSafeAreaInsets } from "react-native-safe-area-context";
 import {
   ArrowLeft,
   Calendar,
   FileText,
   ChevronDown,
+  Download,
 } from "lucide-react-native";
+import * as Sharing from "expo-sharing";
+import * as FileSystem from "expo-file-system/legacy";
+import * as XLSX from "xlsx";
 
 type Kelas = { id: number; name: string; subject: string };
 type RekapSiswa = {
@@ -44,13 +49,12 @@ const NAMA_BULAN = [
 
 export default function Rekap() {
   const db = useSQLiteContext();
-  const router = useRouter(); // Inisialisasi router untuk tombol kembali
-  const insets = useSafeAreaInsets(); // Untuk menghitung area aman layar (atas & bawah)
+  const router = useRouter();
+  const insets = useSafeAreaInsets();
 
   const [classes, setClasses] = useState<Kelas[]>([]);
   const [selectedClass, setSelectedClass] = useState<Kelas | null>(null);
 
-  // Default ke bulan & tahun saat ini
   const currentDate = new Date();
   const [selectedMonth, setSelectedMonth] = useState(currentDate.getMonth());
   const [selectedYear, setSelectedYear] = useState(currentDate.getFullYear());
@@ -64,7 +68,6 @@ export default function Rekap() {
     alpha: 0,
   });
 
-  // Memuat daftar kelas saat tab dibuka
   useFocusEffect(
     useCallback(() => {
       const loadClasses = async () => {
@@ -81,18 +84,15 @@ export default function Rekap() {
     }, []),
   );
 
-  // Fungsi untuk memuat data rekap berdasarkan kelas dan bulan
   const loadRekapData = async (
     kelasId: number,
     bulan: number,
     tahun: number,
   ) => {
-    // Format bulan menjadi dua digit (01, 02, ..., 12)
     const bulanStr = (bulan + 1).toString().padStart(2, "0");
-    const prefixTanggal = `${tahun}-${bulanStr}-%`; // Contoh: 2026-07-%
+    const prefixTanggal = `${tahun}-${bulanStr}-%`;
 
     try {
-      // 1. Ambil rekap per siswa
       const query = `
         SELECT 
           s.id, 
@@ -113,7 +113,6 @@ export default function Rekap() {
       ]);
       setRekapData(result);
 
-      // 2. Hitung total ringkasan untuk header
       let tHadir = 0,
         tIzin = 0,
         tSakit = 0,
@@ -148,16 +147,130 @@ export default function Rekap() {
     }
   };
 
+  // --- FUNGSI DOWNLOAD FORMAT MURNI .XLSX HORIZONTAL ---
+  const handleDownloadExcel = async () => {
+    if (rekapData.length === 0) {
+      Alert.alert(
+        "Info",
+        "Tidak ada data absensi untuk diunduh pada bulan ini.",
+      );
+      return;
+    }
+
+    try {
+      Alert.alert("Memproses", "Sedang menyusun laporan Excel (.xlsx)...");
+
+      const totalHari = new Date(selectedYear, selectedMonth + 1, 0).getDate();
+      const listHari = Array.from({ length: totalHari }, (_, i) => i + 1);
+      const bulanStr = (selectedMonth + 1).toString().padStart(2, "0");
+      const prefixTanggal = `${selectedYear}-${bulanStr}-%`;
+
+      const detailAbsen = await db.getAllAsync<{
+        student_id: number;
+        date: string;
+        status: string;
+      }>(
+        "SELECT student_id, date, status FROM attendance WHERE class_id = ? AND date LIKE ?",
+        [selectedClass!.id, prefixTanggal],
+      );
+
+      // 1. Susun Baris Header 1 (Merged Label)
+      const tglSpacers = Array(totalHari - 1).fill("");
+      const headerRow1 = [
+        "No",
+        "Nama Siswa",
+        "Tanggal",
+        ...tglSpacers,
+        "Jumlah",
+        "",
+        "",
+        "",
+      ];
+
+      // 2. Susun Baris Header 2 (Tanggal & Inisial)
+      const headerRow2 = [
+        "",
+        "",
+        ...listHari.map((d) => `${d}`),
+        "H",
+        "I",
+        "S",
+        "A",
+      ];
+
+      // 3. Susun Baris Data Siswa
+      const barisDataExcel = rekapData.map((siswa, index) => {
+        const statusHarian = listHari.map((hari) => {
+          const formatTgl = `${selectedYear}-${bulanStr}-${hari.toString().padStart(2, "0")}`;
+          const cocok = detailAbsen.find(
+            (a) => a.student_id === siswa.id && a.date === formatTgl,
+          );
+
+          if (cocok) {
+            return cocok.status.charAt(0).toUpperCase();
+          }
+          return "-";
+        });
+
+        return [
+          index + 1,
+          siswa.name,
+          ...statusHarian,
+          siswa.hadir,
+          siswa.izin,
+          siswa.sakit,
+          siswa.alpha,
+        ];
+      });
+
+      const wsData = [headerRow1, headerRow2, ...barisDataExcel];
+      const ws = XLSX.utils.aoa_to_sheet(wsData);
+
+      // 4. Pengaturan Merge Cell agar Rapih
+      ws["!merges"] = [
+        { s: { r: 0, c: 0 }, e: { r: 1, c: 0 } }, // Merge "No" ke bawah
+        { s: { r: 0, c: 1 }, e: { r: 1, c: 1 } }, // Merge "Nama Siswa" ke bawah
+        { s: { r: 0, c: 2 }, e: { r: 0, c: 2 + totalHari - 1 } }, // Merge "Tanggal" horizontal
+        { s: { r: 0, c: 2 + totalHari }, e: { r: 0, c: 2 + totalHari + 3 } }, // Merge "Jumlah" horizontal
+      ];
+
+      // 5. Build Workbook murni .xlsx
+      const wb = XLSX.utils.book_new();
+      XLSX.utils.book_append_sheet(wb, ws, "Rekap Harian");
+
+      const wbout = XLSX.write(wb, { type: "base64", bookType: "xlsx" });
+      const namaBulan = NAMA_BULAN[selectedMonth];
+      const fileName = `Rekap_Harian_${selectedClass?.name}_${namaBulan}_${selectedYear}.xlsx`;
+      const filePath = FileSystem.cacheDirectory + fileName;
+
+      await FileSystem.writeAsStringAsync(filePath, wbout, {
+        encoding: "base64",
+      });
+
+      if (await Sharing.isAvailableAsync()) {
+        await Sharing.shareAsync(filePath, {
+          mimeType:
+            "application/vnd.openxmlformats-officedocument.spreadsheetml.sheet",
+          dialogTitle: "Download Rekap Excel",
+        });
+      }
+    } catch (error) {
+      console.error(error);
+      Alert.alert("Gagal", "Terjadi kesalahan saat memproses file Excel.");
+    }
+  };
+
   // --- TAMPILAN 1: PILIH KELAS ---
   if (!selectedClass) {
     return (
-      // Gunakan View dan insets agar responsif terhadap poni dan bilah navigasi
       <View
         className="flex-1 bg-background"
-        style={{ paddingTop: insets.top, paddingBottom: insets.bottom }}
+        style={{
+          paddingTop: insets?.top || 0,
+          paddingBottom: insets?.bottom || 0,
+        }}
       >
         <View className="p-5 border-b border-border bg-card flex-row items-center">
-          {/* Tombol Kembali ke Dashboard */}
           <TouchableOpacity
             onPress={() => router.back()}
             className="p-2 mr-4 bg-gray-100 rounded-full"
@@ -176,14 +289,6 @@ export default function Rekap() {
           data={classes}
           keyExtractor={(item) => item.id.toString()}
           contentContainerStyle={{ padding: 16 }}
-          ListEmptyComponent={() => (
-            <View className="items-center justify-center mt-20">
-              <FileText size={64} color="#9CA3AF" />
-              <Text className="text-lg text-gray-500 mt-4 text-center">
-                Belum ada kelas.
-              </Text>
-            </View>
-          )}
           renderItem={({ item }) => (
             <TouchableOpacity
               className="bg-card p-6 rounded-2xl mb-4 shadow-sm border border-border flex-row items-center justify-between"
@@ -206,10 +311,12 @@ export default function Rekap() {
     );
   }
 
-  // --- TAMPILAN 2: TABEL REKAP ---
+  // --- TAMPILAN 2: TABEL REKAP VERTIKAL DI HP ---
   return (
-    <View className="flex-1 bg-background" style={{ paddingTop: insets.top }}>
-      {/* Header */}
+    <View
+      className="flex-1 bg-background"
+      style={{ paddingTop: insets?.top || 0 }}
+    >
       <View className="flex-row items-center p-4 border-b border-border bg-card">
         <TouchableOpacity
           onPress={() => setSelectedClass(null)}
@@ -227,8 +334,7 @@ export default function Rekap() {
 
       <ScrollView
         className="flex-1"
-        // Tambahkan paddingBottom ekstra agar baris terakhir tidak tertutup layar bawah
-        contentContainerStyle={{ paddingBottom: insets.bottom + 20 }}
+        contentContainerStyle={{ paddingBottom: (insets?.bottom || 0) + 20 }}
       >
         {/* Filter Bulan */}
         <View className="p-4">
@@ -247,7 +353,7 @@ export default function Rekap() {
           </TouchableOpacity>
         </View>
 
-        {/* Ringkasan Total */}
+        {/* Ringkasan Total Card */}
         <View className="px-4 pb-4 flex-row flex-wrap justify-between">
           <View className="bg-success/10 border border-success p-3 rounded-xl w-[48%] mb-3 items-center">
             <Text className="text-success text-2xl font-bold">
@@ -263,7 +369,7 @@ export default function Rekap() {
             </Text>
             <Text className="text-warning font-bold text-base">Total Izin</Text>
           </View>
-          <View className="bg-orange-100 border border-orange-500 p-3 rounded-xl w-[48%] items-center">
+          <View className="bg-orange-100 border border-orange-500 p-3 rounded-xl w-[48%] mb-3 items-center">
             <Text className="text-orange-500 text-2xl font-bold">
               {totalRingkasan.sakit}
             </Text>
@@ -271,15 +377,25 @@ export default function Rekap() {
               Total Sakit
             </Text>
           </View>
-          <View className="bg-danger/10 border border-danger p-3 rounded-xl w-[48%] items-center">
+          <View className="bg-danger/10 border border-danger p-3 rounded-xl w-[48%] mb-3 items-center">
             <Text className="text-danger text-2xl font-bold">
               {totalRingkasan.alpha}
             </Text>
             <Text className="text-danger font-bold text-base">Total Alpha</Text>
           </View>
+
+          {/* Tombol Unduh Laporan */}
+          <TouchableOpacity
+            className="bg-green-600 p-4 rounded-xl w-full flex-row justify-center items-center shadow-sm"
+            onPress={handleDownloadExcel}
+            activeOpacity={0.8}
+          >
+            <Download size={24} color="#FFFFFF" className="mr-2" />
+            <Text className="text-white font-bold text-lg">Download Excel</Text>
+          </TouchableOpacity>
         </View>
 
-        {/* Header Tabel Siswa */}
+        {/* Header Tabel di Aplikasi */}
         <View className="px-4 pt-2 pb-1 flex-row">
           <Text className="flex-1 text-base font-bold text-gray-500">
             Nama Siswa
@@ -292,7 +408,7 @@ export default function Rekap() {
           </View>
         </View>
 
-        {/* List Rekap Siswa */}
+        {/* List Baris Siswa di Aplikasi */}
         <View className="px-4 pb-10">
           {rekapData.length === 0 ? (
             <Text className="text-center text-gray-500 mt-10 text-lg">
@@ -330,7 +446,7 @@ export default function Rekap() {
         </View>
       </ScrollView>
 
-      {/* Modal Pilih Bulan */}
+      {/* Modal Pilihan Bulan */}
       <Modal
         visible={modalBulanVisible}
         transparent={true}
@@ -358,7 +474,7 @@ export default function Rekap() {
             </ScrollView>
             <TouchableOpacity
               className="mt-4 bg-background border border-border p-4 rounded-xl items-center"
-              style={{ marginBottom: insets.bottom }} // Tambahkan jarak aman di bawah tombol batal
+              style={{ marginBottom: insets?.bottom || 0 }}
               onPress={() => setModalBulanVisible(false)}
             >
               <Text className="text-lg font-bold text-text">Batal</Text>
